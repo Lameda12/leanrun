@@ -78,3 +78,19 @@ def test_env_strips_parent_session_variables():
         }
     )
     assert env == {"PATH": "/bin"}
+
+
+def test_parses_skill_load_from_recorded_transcript():
+    path = FIXTURE.with_name("claude-2.1.332-skill-load.jsonl")
+    trace = parse(path.read_text().splitlines(keepends=True))
+    assert trace.usage == Usage(
+        input=10, output=283, cache_read=58356, cache_write=5509
+    )
+    assert "magic-number" in trace.skills_available
+    assert trace.skills_loaded == ["magic-number"]
+
+
+def test_failed_skill_call_is_not_a_load():
+    path = FIXTURE.with_name("claude-2.1.332-skill-load.jsonl")
+    raw = path.read_text().replace('"success":true', '"success":false')
+    assert parse(raw.splitlines(keepends=True)).skills_loaded == []

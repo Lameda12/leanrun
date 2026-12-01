@@ -30,6 +30,7 @@ def _sum(usages: Iterable[Usage]) -> Usage:
 
 class ClaudeAdapter:
     name = "claude"
+    skills_dir = ".claude/skills"
 
     def build_cmd(self, prompt: str, model: str | None = None) -> list[str]:
         cmd = [
@@ -55,6 +56,8 @@ class ClaudeAdapter:
     def parse_events(self, lines: Iterable[str]) -> Trace:
         """Parse stream-json lines. Raises ValueError on anything unrecognised."""
         model = None
+        available: list[str] = []
+        loaded: list[str] = []
         events: list[Event] = []
         tool_names: dict[str, str] = {}
         per_message: dict[str, Usage] = {}
@@ -66,6 +69,7 @@ class ClaudeAdapter:
                 if kind == "system":
                     if event["subtype"] == "init":
                         model = event["model"]
+                        available = event["skills"]
                 elif kind in ("assistant", "user"):
                     message = event["message"]
                     if kind == "assistant":
@@ -86,6 +90,13 @@ class ClaudeAdapter:
                         elif block["type"] == "tool_result":
                             call_id = block["tool_use_id"]
                             name = tool_names.get(call_id)
+                            outcome = event.get("tool_use_result")
+                            if (
+                                name == "Skill"
+                                and isinstance(outcome, dict)
+                                and outcome.get("success")
+                            ):
+                                loaded.append(outcome["commandName"])
                             events.append(
                                 Event(
                                     "tool_result", name, call_id, block.get("content")
@@ -105,7 +116,14 @@ class ClaudeAdapter:
                 raise ValueError(f"line {number}: {type(e).__name__}: {e}") from e
 
         if result is None:
-            return Trace(model, events, _sum(per_message.values()), complete=False)
+            return Trace(
+                model,
+                events,
+                _sum(per_message.values()),
+                complete=False,
+                skills_available=available,
+                skills_loaded=loaded,
+            )
         # modelUsage covers every model the run billed, including side calls.
         try:
             usage = _sum(
@@ -120,7 +138,7 @@ class ClaudeAdapter:
             error = result["subtype"] if result["is_error"] else None
         except (KeyError, TypeError, AttributeError) as e:
             raise ValueError(f"result event: {type(e).__name__}: {e}") from e
-        return Trace(model, events, usage, complete=True, error=error)
+        return Trace(model, events, usage, True, error, available, loaded)
 
     def version(self) -> str:
         proc = subprocess.run(

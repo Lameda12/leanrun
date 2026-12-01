@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 
@@ -29,3 +29,5 @@ class Trace:
     usage: Usage
     complete: bool  # False: no final result event, so output tokens are undercounted
     error: str | None = None
+    skills_available: list[str] = field(default_factory=list)
+    skills_loaded: list[str] = field(default_factory=list)  # successful loads only
