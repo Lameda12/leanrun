@@ -1,13 +1,16 @@
 import json
-import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from leanrun import procs
 from leanrun.trace import Event, Trace, Usage
 
 # Variables a parent Claude Code session leaks into children; they change what the child loads.
 _LEAKED_PREFIXES = ("CLAUDE", "ANTHROPIC_BASE_URL", "AI_AGENT")
+_KEPT = ("CLAUDE_CODE_GIT_BASH_PATH",)  # Claude Code needs it on Windows
 _IGNORED_TYPES = {"rate_limit_event"}
+# A file, not inline JSON: Windows .cmd shims mangle quotes.
+_SETTINGS = Path(__file__).with_name("claude_settings.json")
 
 
 def _message_usage(u: dict) -> Usage:
@@ -27,7 +30,7 @@ class ClaudeAdapter:
     name = "claude"
     skills_dir = ".claude/skills"
 
-    def build_cmd(self, prompt: str, model: str | None, repo: Path) -> list[str]:
+    def build_cmd(self, model: str | None, repo: Path) -> list[str]:
         cmd = [
             "claude",
             "-p",
@@ -37,16 +40,16 @@ class ClaudeAdapter:
             "--setting-sources=project,local",
             "--strict-mcp-config",
             "--settings",
-            '{"autoMemoryEnabled": false}',
+            str(_SETTINGS),
             "--permission-mode=acceptEdits",
             "--no-session-persistence",
         ]
         if model:
             cmd.append(f"--model={model}")
-        return [*cmd, "--", prompt]
+        return cmd  # no positional prompt: -p reads stdin
 
     def build_env(self, base: Mapping[str, str], home: Path) -> dict[str, str]:
-        return {k: v for k, v in base.items() if not k.startswith(_LEAKED_PREFIXES)}
+        return procs.without(base, prefixes=_LEAKED_PREFIXES, keep=_KEPT)
 
     def parse_events(self, lines: Iterable[str]) -> Trace:
         """Parse stream-json lines. Raises ValueError on anything unrecognised."""
@@ -136,11 +139,4 @@ class ClaudeAdapter:
         return Trace(model, events, usage, True, error, available, loaded)
 
     def version(self) -> str:
-        proc = subprocess.run(
-            ["claude", "--version"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        return proc.stdout.strip()
+        return procs.version("claude")

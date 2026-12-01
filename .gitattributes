@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# Byte-identical on every OS.
+packs/** -text
+tests/fixtures/** -text

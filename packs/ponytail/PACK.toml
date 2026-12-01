@@ -1,0 +1,17 @@
+name = "ponytail"
+source = "https://github.com/DietrichGebert/ponytail"
+commit = "96608e078b2d5ea607c5c3b8b5a54d1c1fba6846"
+version = "5.3.3"
+license = "MIT"
+default_mode = "full"
+
+# A subset of the upstream tree: only what the Claude Code plugin loads.
+# The listed files are byte-for-byte upstream; nothing in them is modified.
+# package.json pins the module type; without it a "type": "module" package.json in a
+# parent folder breaks the hooks.
+include = [".claude-plugin", "commands", "hooks", "skills", "LICENSE", "package.json"]
+
+# Claude Code 2.1.332, headless: hooks run when loaded with --plugin-dir
+# (tests/test_claude_plugin_hooks.py). Without isolation they also write
+# .ponytail-active and ponytail-modes/ into the Claude config folder and a task
+# ledger into ~/.config/ponytail, and read the user's Ponytail config.

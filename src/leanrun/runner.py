@@ -1,24 +1,20 @@
 import io
 import json
 import os
+import platform
 import shutil
-import signal
 import subprocess
-import sys
 import tempfile
-import time
 import uuid
-from collections.abc import Callable, Mapping
-from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from leanrun import procs
 from leanrun.adapters.base import Adapter
 
 CONDITIONS = ("skill", "inline", "none")
 TOKEN_CAP = 400_000
-_POLL_SECONDS = 1.0
 
 
 class TokenCapError(Exception):
@@ -26,13 +22,7 @@ class TokenCapError(Exception):
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    proc = procs.capture(["git", "-C", str(repo), *args])
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout.strip()
@@ -40,57 +30,6 @@ def _git(repo: Path, *args: str) -> str:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def _exec(
-    argv: list[str],
-    cwd: Path,
-    env: dict[str, str],
-    out_path: Path,
-    err_path: Path | None,
-    timeout: float,
-    watch: Callable[[], None] = lambda: None,
-) -> int:
-    """Run argv with output going straight to disk. err_path None merges stderr."""
-    with out_path.open("wb") as out, (err_path or Path(os.devnull)).open("wb") as err:
-        proc = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err if err_path else subprocess.STDOUT,
-            start_new_session=True,
-        )
-        deadline = time.monotonic() + timeout
-        try:
-            while True:
-                left = max(0.0, deadline - time.monotonic())
-                try:
-                    return proc.wait(timeout=min(left, _POLL_SECONDS))
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() >= deadline:
-                        raise subprocess.TimeoutExpired(argv, timeout) from None
-                    watch()
-        finally:
-            # Kill the whole group, so nothing the process started outlives it.
-            with suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-
-
-def _clean_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Drop what `uv run` adds, so runs never see leanrun's own dependencies."""
-    added = ("VIRTUAL_ENV", "UV", "UV_RUN_RECURSION_DEPTH")
-    env = {k: v for k, v in base.items() if k not in added}
-    venvs = [base.get("VIRTUAL_ENV")]
-    if sys.prefix != sys.base_prefix:
-        venvs.append(sys.prefix)
-    own = {str(Path(v) / "bin") for v in venvs if v}
-    if "PATH" in env:
-        paths = env["PATH"].split(os.pathsep)
-        env["PATH"] = os.pathsep.join(p for p in paths if p not in own)
-    return env
 
 
 def _cap_reason(total: int, cap: int) -> str:
@@ -110,7 +49,8 @@ def _enforce_cap(adapter: Adapter, raw: Path, cap: int) -> None:
 
 
 def _skill_body(skill_md: Path) -> str:
-    text = skill_md.read_text(encoding="utf-8")
+    # utf-8-sig drops a Windows BOM; text mode already turns CRLF into LF.
+    text = skill_md.read_text(encoding="utf-8-sig")
     if not text.startswith("---\n"):
         return text.strip()
     _, fence, body = text[4:].partition("\n---\n")
@@ -201,6 +141,7 @@ def run_once(
     meta = {
         "run_id": run_id,
         "agent": adapter.name,
+        "platform": platform.system(),
         "agent_version": None,
         "model": None,
         "model_source": None,
@@ -230,9 +171,11 @@ def run_once(
         meta["agent_version"] = adapter.version()
         common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         main_checkout = Path(common).resolve().parent
-        meta["argv"] = argv = adapter.build_cmd(agent_prompt, model, main_checkout)
+        meta["argv"] = argv = adapter.build_cmd(model, main_checkout)
         # Outside the repo, so no parent CLAUDE.md is picked up.
-        with tempfile.TemporaryDirectory(prefix="leanrun-") as tmp:
+        with tempfile.TemporaryDirectory(
+            prefix="leanrun-", ignore_cleanup_errors=True
+        ) as tmp:
             tree = Path(tmp) / "tree"
             home = Path(tmp) / "home"
             home.mkdir()
@@ -248,16 +191,20 @@ def run_once(
                 if condition == "skill":
                     shutil.copytree(source, installed)  # follows symlinks: real copies
                 raw = run_dir / "raw.jsonl"
-                base_env = _clean_env(os.environ)
+                base_env = procs.clean_env(os.environ)
                 env = adapter.build_env(base_env, home)
                 try:
-                    meta["exit_code"] = _exec(
+                    # Exactly what the agent reads, bytes unchanged on every OS.
+                    prompt_file = run_dir / "prompt.txt"
+                    prompt_file.write_bytes(agent_prompt.encode("utf-8"))
+                    meta["exit_code"] = procs.run(
                         argv,
-                        tree,
-                        env,
-                        raw,
-                        run_dir / "stderr.log",
-                        timeout,
+                        cwd=tree,
+                        env=env,
+                        out_path=raw,
+                        err_path=run_dir / "stderr.log",
+                        stdin_path=prompt_file,
+                        timeout=timeout,
                         watch=lambda: _enforce_cap(adapter, raw, token_cap),
                     )
                     if meta["exit_code"] != 0:
@@ -272,13 +219,12 @@ def run_once(
                         # The check must see the agent's work, not the harness's files.
                         shutil.rmtree(installed, ignore_errors=True)
                     try:
-                        meta["check_exit"] = _exec(
-                            ["bash", "-c", check],
-                            tree,
-                            base_env,  # same for every agent
-                            run_dir / "check.log",
-                            None,
-                            check_timeout,
+                        meta["check_exit"] = procs.run(
+                            check,
+                            cwd=tree,
+                            env=base_env,  # same for every agent
+                            out_path=run_dir / "check.log",
+                            timeout=check_timeout,
                         )
                     except subprocess.TimeoutExpired:
                         meta["failure"] = f"check timeout after {check_timeout}s"
@@ -295,5 +241,7 @@ def run_once(
             meta["passed"] = False
         elif check is not None:
             meta["passed"] = meta["check_exit"] == 0
-        (run_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+        (run_dir / "meta.json").write_text(
+            json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+        )
     return meta

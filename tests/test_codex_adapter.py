@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from leanrun import procs
 from leanrun.adapters.codex import CodexAdapter
 from leanrun.trace import Usage
 
@@ -10,7 +11,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def lines(name: str) -> list[str]:
     path = FIXTURES / f"codex-0.167.0-{name}.jsonl"
-    return path.read_text().splitlines(keepends=True)
+    return path.read_text(encoding="utf-8").splitlines(keepends=True)
 
 
 def parse(raw: list[str]):
@@ -64,22 +65,44 @@ def test_unknown_or_corrupt_lines_fail_loud(bad):
         parse([bad, *lines("skill-load")])
 
 
+def test_skill_load_survives_windows_paths_and_crlf():
+    # Synthetic variant of the recording: no real Windows transcript exists yet.
+    raw = [
+        x.replace(".agents/skills", r".agents\\\\skills").replace(r"\n", r"\r\n")
+        for x in lines("skill-load")
+    ]
+    assert parse(raw).skills_loaded == ["magic-number"]
+
+
 def test_cmd_requires_a_model():
     with pytest.raises(RuntimeError, match="--model"):
-        CodexAdapter().build_cmd("p", None, Path("/repo"))
+        CodexAdapter().build_cmd(None, Path("/repo"))
 
 
-def test_cmd_isolates_user_config():
-    cmd = CodexAdapter().build_cmd("-flag-like", "m", Path("/re.po"))
-    assert cmd[-2:] == ["--", "-flag-like"]
+def test_cmd_isolates_user_config_and_reads_stdin():
+    repo = Path("/re.po")
+    cmd = CodexAdapter().build_cmd("m", repo)
+    assert cmd[-1] == "-"
     assert {"--ignore-user-config", "--ephemeral", "--disable=plugins"} <= set(cmd)
-    assert 'projects={"/re.po"={trust_level="untrusted"}}' in cmd
+    assert f"projects={{'{repo}'={{trust_level='untrusted'}}}}" in cmd
     assert not any("bypass" in a or "danger" in a for a in cmd)
 
 
-def test_env_hides_home_but_keeps_auth():
-    env = CodexAdapter().build_env(
-        {"HOME": "/u", "CODEX_SANDBOX": "x", "CLAUDECODE": "1", "PATH": "/bin"},
-        Path("/empty"),
-    )
-    assert env == {"HOME": "/empty", "CODEX_HOME": "/u/.codex", "PATH": "/bin"}
+@pytest.mark.parametrize(
+    ("windows", "home_names"), [(False, ["HOME"]), (True, ["HOME", "USERPROFILE"])]
+)
+def test_env_hides_home_but_keeps_auth(monkeypatch, windows, home_names):
+    monkeypatch.setattr(procs, "WINDOWS", windows)
+    user = Path("/u")
+    base = {name: str(user) for name in home_names}
+    base |= {"CODEX_SANDBOX": "x", "CLAUDECODE": "1", "PATH": "p"}
+    env = CodexAdapter().build_env(base, Path("/empty"))
+    assert env == {name: str(Path("/empty")) for name in home_names} | {
+        "CODEX_HOME": str(user / ".codex"),
+        "PATH": "p",
+    }
+
+
+def test_env_without_home_does_not_crash():
+    env = CodexAdapter().build_env({}, Path("/empty"))
+    assert env["CODEX_HOME"] == str(Path.home() / ".codex")

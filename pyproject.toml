@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "Lameda12", email = "165676551+Lameda12@users.noreply.github.com" }
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
     "typer>=0.29.3",
 ]
@@ -23,3 +23,9 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+extend-exclude = ["packs"]  # vendored third-party code is never modified
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -9,8 +9,11 @@ class Adapter(Protocol):
     name: str
     skills_dir: str  # project-level skills folder, relative to the worktree
 
-    def build_cmd(self, prompt: str, model: str | None, repo: Path) -> list[str]:
-        """repo is the main checkout the run's worktree belongs to."""
+    def build_cmd(self, model: str | None, repo: Path) -> list[str]:
+        """argv for a run that reads its prompt from stdin.
+
+        repo is the main checkout the run's worktree belongs to.
+        """
         ...
 
     def build_env(self, base: Mapping[str, str], home: Path) -> dict[str, str]:

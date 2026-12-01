@@ -1,9 +1,9 @@
 import json
 import re
-import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from leanrun import procs
 from leanrun.trace import Event, Trace, Usage
 
 # Variables a parent agent session leaks into children.
@@ -11,18 +11,30 @@ _LEAKED_PREFIXES = ("CODEX_", "CLAUDE", "ANTHROPIC_BASE_URL", "AI_AGENT")
 _KEPT = ("CODEX_HOME", "CODEX_API_KEY")
 # Features that load the user's own plugins, connectors, memories and hooks.
 _DISABLED = ("plugins", "apps", "memories", "hooks")
-_NAME_LINE = re.compile(r"^name:[ \t]*[\"']?([\w.:-]+)[\"']?[ \t]*$", re.MULTILINE)
+_NAME_LINE = re.compile(r"^name:[ \t]*[\"']?([\w.:-]+)[\"']?[ \t\r]*$", re.MULTILINE)
+
+
+def _toml_str(value: str) -> str:
+    # Literal strings avoid double quotes, which Windows .cmd shims mangle.
+    return json.dumps(value) if "'" in value else f"'{value}'"
+
+
+def _reads_skill_file(command: str) -> bool:
+    path = re.sub(r"[\\/]+", "/", command)
+    return ".agents/skills" in path and "SKILL.md" in path
 
 
 class CodexAdapter:
     name = "codex"
     skills_dir = ".agents/skills"
 
-    def build_cmd(self, prompt: str, model: str | None, repo: Path) -> list[str]:
+    def build_cmd(self, model: str | None, repo: Path) -> list[str]:
         if not model:
             # The JSON stream never names the model, so an unpinned run is unrecordable.
             raise RuntimeError("codex runs need an explicit --model")
-        cmd = [
+        home_names = ("HOME", "USERPROFILE") if procs.WINDOWS else ("HOME",)
+        real_home = _toml_str(str(Path.home()))
+        return [
             "codex",
             "exec",
             "--json",
@@ -31,25 +43,29 @@ class CodexAdapter:
             "--ignore-rules",
             *(f"--disable={feature}" for feature in _DISABLED),
             "--sandbox=workspace-write",
-            # The process gets an empty HOME (see build_env); its shell commands don't.
-            "-c",
-            f"shell_environment_policy.set.HOME={json.dumps(str(Path.home()))}",
+            # The process gets an empty home (see build_env); its shell commands don't.
+            *(
+                arg
+                for name in home_names
+                for arg in ("-c", f"shell_environment_policy.set.{name}={real_home}")
+            ),
             # Without a trust level, exec saves one to the user's config.toml.
             "-c",
-            f'projects={{{json.dumps(str(repo))}={{trust_level="untrusted"}}}}',
+            f"projects={{{_toml_str(str(repo))}={{trust_level='untrusted'}}}}",
             f"--model={model}",
+            "-",  # prompt on stdin
         ]
-        return [*cmd, "--", prompt]
 
     def build_env(self, base: Mapping[str, str], home: Path) -> dict[str, str]:
-        env = {
-            k: v
-            for k, v in base.items()
-            if k in _KEPT or not k.startswith(_LEAKED_PREFIXES)
-        }
-        # Keep auth where it is; hide the user's ~/.agents/skills behind an empty HOME.
-        env.setdefault("CODEX_HOME", str(Path(base["HOME"]) / ".codex"))
-        env["HOME"] = str(home)
+        home_names = ("HOME", "USERPROFILE") if procs.WINDOWS else ("HOME",)
+        user_home = procs.env_get(base, home_names[-1]) or str(Path.home())
+        # Keep auth where it is; hide the user's ~/.agents/skills behind an empty home.
+        codex_home = procs.env_get(base, "CODEX_HOME")
+        env = procs.without(
+            base, names=home_names, prefixes=_LEAKED_PREFIXES, keep=_KEPT
+        )
+        env["CODEX_HOME"] = codex_home or str(Path(user_home) / ".codex")
+        env.update(dict.fromkeys(home_names, str(home)))
         return env
 
     def parse_events(self, lines: Iterable[str]) -> Trace:
@@ -86,10 +102,7 @@ class CodexAdapter:
                                     ),
                                 ]
                                 # A load is the skill file's contents reaching the agent.
-                                if (
-                                    ".agents/skills" in command
-                                    and "SKILL.md" in command
-                                ):
+                                if _reads_skill_file(command):
                                     loaded += _NAME_LINE.findall(output)
                         case "file_change":
                             if done:
@@ -142,11 +155,4 @@ class CodexAdapter:
         )
 
     def version(self) -> str:
-        proc = subprocess.run(
-            ["codex", "--version"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        return proc.stdout.strip()
+        return procs.version("codex")

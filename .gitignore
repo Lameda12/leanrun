@@ -2,4 +2,4 @@ runs/
 .DS_Store
 .venv/
 __pycache__/
-CLAUDE.md
+/CLAUDE.md

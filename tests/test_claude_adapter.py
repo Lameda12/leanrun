@@ -10,7 +10,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "claude-2.1.332-read-tool.jsonl"
 
 
 def lines() -> list[str]:
-    return FIXTURE.read_text().splitlines(keepends=True)
+    return FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)
 
 
 def parse(raw: list[str]):
@@ -60,12 +60,16 @@ def test_error_result_is_reported():
     assert parse([*raw[:-1], json.dumps(result)]).error == "error_max_turns"
 
 
-def test_cmd_isolates_global_config_and_keeps_prompt_last():
-    cmd = ClaudeAdapter().build_cmd("-looks-like-a-flag", None, Path("/repo"))
-    assert cmd[-2:] == ["--", "-looks-like-a-flag"]
+def test_cmd_isolates_global_config_and_takes_no_prompt():
+    cmd = ClaudeAdapter().build_cmd(None, Path("/repo"))
     assert "--setting-sources=project,local" in cmd
     assert "--strict-mcp-config" in cmd
     assert not any("skip-permissions" in a or "bypass" in a for a in cmd)
+    assert not any('"' in a for a in cmd)  # Windows .cmd shims mangle quotes
+    settings = Path(cmd[cmd.index("--settings") + 1])
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "autoMemoryEnabled": False
+    }
 
 
 def test_env_strips_parent_session_variables():
@@ -83,7 +87,7 @@ def test_env_strips_parent_session_variables():
 
 def test_parses_skill_load_from_recorded_transcript():
     path = FIXTURE.with_name("claude-2.1.332-skill-load.jsonl")
-    trace = parse(path.read_text().splitlines(keepends=True))
+    trace = parse(path.read_text(encoding="utf-8").splitlines(keepends=True))
     assert trace.usage == Usage(
         input=10, output=283, cache_read=58356, cache_write=5509
     )
@@ -93,5 +97,5 @@ def test_parses_skill_load_from_recorded_transcript():
 
 def test_failed_skill_call_is_not_a_load():
     path = FIXTURE.with_name("claude-2.1.332-skill-load.jsonl")
-    raw = path.read_text().replace('"success":true', '"success":false')
+    raw = path.read_text(encoding="utf-8").replace('"success":true', '"success":false')
     assert parse(raw.splitlines(keepends=True)).skills_loaded == []
