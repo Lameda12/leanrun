@@ -5,10 +5,11 @@ from typing import Annotated
 import typer
 
 from leanrun.adapters.claude import ClaudeAdapter
+from leanrun.adapters.codex import CodexAdapter
 from leanrun.runner import CONDITIONS, TOKEN_CAP, run_once
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
-ADAPTERS = {"claude": ClaudeAdapter}
+ADAPTERS = {"claude": ClaudeAdapter, "codex": CodexAdapter}
 
 
 @app.callback()

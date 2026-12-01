@@ -19,10 +19,10 @@ class FakeAdapter:
     def __init__(self, script: str):
         self.script = script
 
-    def build_cmd(self, prompt, model=None):
+    def build_cmd(self, prompt, model, repo):
         return [sys.executable, "-c", self.script, prompt]
 
-    def build_env(self, base):
+    def build_env(self, base, home):
         return dict(base)
 
     def parse_events(self, lines):
@@ -203,3 +203,31 @@ def test_agent_and_check_do_not_see_the_harness_venv(repo, tmp_path, monkeypatch
     assert meta["failure"] is None
     for log in ("raw.jsonl", "check.log"):
         assert (run_dir / log).read_text() == "unset /usr/bin:/bin\n"
+
+
+class SilentAdapter(FakeAdapter):
+    """Like Codex: no usage until the run completes, no skills list."""
+
+    def parse_events(self, lines):
+        list(lines)
+        return Trace(
+            model=None,
+            events=[],
+            usage=None,
+            complete=False,
+            skills_available=None,
+        )
+
+
+def test_missing_usage_is_null_not_zero(repo, tmp_path):
+    meta, _ = run(
+        SilentAdapter("print('x')"),
+        repo,
+        tmp_path,
+        condition="skill",
+        model="m",
+        **WITH_SKILL,
+    )
+    assert meta["usage"] is None
+    assert (meta["model"], meta["model_source"]) == ("m", "requested")
+    assert meta["failure"] == "no final usage event in transcript"

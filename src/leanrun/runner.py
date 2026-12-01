@@ -101,12 +101,12 @@ def _enforce_cap(adapter: Adapter, raw: Path, cap: int) -> None:
     try:
         data = raw.read_bytes()
         complete = data[: data.rfind(b"\n") + 1].decode()
-        total = adapter.parse_events(io.StringIO(complete)).usage.total
+        usage = adapter.parse_events(io.StringIO(complete)).usage
     except (OSError, ValueError) as e:
         # A cap that cannot be measured cannot be enforced.
         raise TokenCapError(f"parse failed: {e}") from e
-    if total > cap:
-        raise TokenCapError(_cap_reason(total, cap))
+    if usage and usage.total > cap:
+        raise TokenCapError(_cap_reason(usage.total, cap))
 
 
 def _skill_body(skill_md: Path) -> str:
@@ -129,20 +129,27 @@ def _record_trace(adapter: Adapter, run_dir: Path, meta: dict) -> None:
     except (OSError, ValueError) as e:
         meta["failure"] = meta["failure"] or f"parse failed: {e}"
         return
-    meta["model"] = trace.model
-    meta["usage"] = asdict(trace.usage) | {"total": trace.usage.total}
+    meta["model"] = trace.model or meta["requested_model"]
+    meta["model_source"] = "transcript" if trace.model else "requested"
+    if trace.usage:
+        meta["usage"] = asdict(trace.usage) | {"total": trace.usage.total}
     meta["usage_complete"] = trace.complete
     meta["skills_loaded"] = trace.skills_loaded
     skill = meta["skill_id"]
     meta["skill_fired"] = skill in trace.skills_loaded if skill else None
-    if trace.usage.total > meta["token_cap"]:
+    available = trace.skills_available
+    if trace.usage and trace.usage.total > meta["token_cap"]:
         meta["failure"] = _cap_reason(trace.usage.total, meta["token_cap"])
-    elif meta["condition"] == "skill" and skill not in trace.skills_available:
+    elif (
+        meta["condition"] == "skill"
+        and available is not None
+        and skill not in available
+    ):
         meta["failure"] = meta["failure"] or f"skill {skill!r} not visible to the agent"
     elif trace.error:
         meta["failure"] = meta["failure"] or f"agent error: {trace.error}"
     elif not trace.complete:
-        meta["failure"] = meta["failure"] or "no result event in transcript"
+        meta["failure"] = meta["failure"] or "no final usage event in transcript"
 
 
 def run_once(
@@ -196,6 +203,7 @@ def run_once(
         "agent": adapter.name,
         "agent_version": None,
         "model": None,
+        "model_source": None,
         "requested_model": model,
         "condition": condition,
         "task_id": task_id,
@@ -220,10 +228,14 @@ def run_once(
     }
     try:
         meta["agent_version"] = adapter.version()
-        meta["argv"] = argv = adapter.build_cmd(agent_prompt, model)
+        common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main_checkout = Path(common).resolve().parent
+        meta["argv"] = argv = adapter.build_cmd(agent_prompt, model, main_checkout)
         # Outside the repo, so no parent CLAUDE.md is picked up.
         with tempfile.TemporaryDirectory(prefix="leanrun-") as tmp:
             tree = Path(tmp) / "tree"
+            home = Path(tmp) / "home"
+            home.mkdir()
             _git(repo, "worktree", "add", "--detach", str(tree), sha)
             try:
                 installed = None
@@ -236,7 +248,8 @@ def run_once(
                 if condition == "skill":
                     shutil.copytree(source, installed)  # follows symlinks: real copies
                 raw = run_dir / "raw.jsonl"
-                env = adapter.build_env(_clean_env(os.environ))
+                base_env = _clean_env(os.environ)
+                env = adapter.build_env(base_env, home)
                 try:
                     meta["exit_code"] = _exec(
                         argv,
@@ -262,7 +275,7 @@ def run_once(
                         meta["check_exit"] = _exec(
                             ["bash", "-c", check],
                             tree,
-                            env,
+                            base_env,  # same for every agent
                             run_dir / "check.log",
                             None,
                             check_timeout,

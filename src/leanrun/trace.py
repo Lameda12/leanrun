@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 
 @dataclass(frozen=True)
@@ -8,6 +8,14 @@ class Usage:
     output: int = 0
     cache_read: int = 0
     cache_write: int = 0
+
+    def __add__(self, other: Self) -> Self:
+        return Usage(
+            self.input + other.input,
+            self.output + other.output,
+            self.cache_read + other.cache_read,
+            self.cache_write + other.cache_write,
+        )
 
     @property
     def total(self) -> int:
@@ -26,8 +34,9 @@ class Event:
 class Trace:
     model: str | None
     events: list[Event]
-    usage: Usage
-    complete: bool  # False: no final result event, so output tokens are undercounted
+    usage: Usage | None  # None: the transcript reports no usage at all
+    complete: bool  # False: no final usage event, so usage is missing or undercounted
     error: str | None = None
-    skills_available: list[str] = field(default_factory=list)
+    # None: the transcript does not list skills
+    skills_available: list[str] | None = field(default_factory=list)
     skills_loaded: list[str] = field(default_factory=list)  # successful loads only

@@ -61,7 +61,7 @@ def test_error_result_is_reported():
 
 
 def test_cmd_isolates_global_config_and_keeps_prompt_last():
-    cmd = ClaudeAdapter().build_cmd("-looks-like-a-flag")
+    cmd = ClaudeAdapter().build_cmd("-looks-like-a-flag", None, Path("/repo"))
     assert cmd[-2:] == ["--", "-looks-like-a-flag"]
     assert "--setting-sources=project,local" in cmd
     assert "--strict-mcp-config" in cmd
@@ -75,7 +75,8 @@ def test_env_strips_parent_session_variables():
             "CLAUDE_CODE_SIMPLE": "1",
             "ANTHROPIC_BASE_URL": "x",
             "PATH": "/bin",
-        }
+        },
+        Path("/unused"),
     )
     assert env == {"PATH": "/bin"}
 

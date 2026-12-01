@@ -1,6 +1,7 @@
 import json
 import subprocess
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 from leanrun.trace import Event, Trace, Usage
 
@@ -19,20 +20,14 @@ def _message_usage(u: dict) -> Usage:
 
 
 def _sum(usages: Iterable[Usage]) -> Usage:
-    items = list(usages)
-    return Usage(
-        sum(u.input for u in items),
-        sum(u.output for u in items),
-        sum(u.cache_read for u in items),
-        sum(u.cache_write for u in items),
-    )
+    return sum(usages, Usage())
 
 
 class ClaudeAdapter:
     name = "claude"
     skills_dir = ".claude/skills"
 
-    def build_cmd(self, prompt: str, model: str | None = None) -> list[str]:
+    def build_cmd(self, prompt: str, model: str | None, repo: Path) -> list[str]:
         cmd = [
             "claude",
             "-p",
@@ -50,7 +45,7 @@ class ClaudeAdapter:
             cmd.append(f"--model={model}")
         return [*cmd, "--", prompt]
 
-    def build_env(self, base: Mapping[str, str]) -> dict[str, str]:
+    def build_env(self, base: Mapping[str, str], home: Path) -> dict[str, str]:
         return {k: v for k, v in base.items() if not k.startswith(_LEAKED_PREFIXES)}
 
     def parse_events(self, lines: Iterable[str]) -> Trace:
