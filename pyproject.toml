@@ -1,0 +1,25 @@
+[project]
+name = "leanrun"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Lameda12", email = "165676551+Lameda12@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+leanrun = "leanrun:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
